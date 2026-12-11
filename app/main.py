@@ -63,6 +63,7 @@ async def lifespan(app: FastAPI):
         service.last_error = str(e)
         log.exception("não foi possível conectar com a sessão salva")
     threading.Thread(target=service.poll_forever, daemon=True).start()
+    threading.Thread(target=_warm_month, daemon=True).start()
     if cloud is not None:
         threading.Thread(target=backfill_cloud_history, daemon=True).start()
     yield
@@ -379,6 +380,17 @@ def energy_month():
     metered = [d for d in service.devices() if d["metering"]]
     parent, _ = _nesting(metered)
     return _month([d["id"] for d in metered if d["id"] not in parent])
+
+
+def _warm_month():
+    """Preenche o cache de dias fechados ao iniciar, para o 1º acesso não esperar."""
+    time.sleep(10)  # deixa a lista de tomadas carregar
+    try:
+        ids = [d["id"] for d in service.devices() if d["metering"]]
+        _month(ids)
+        log.info("cache do consumo mensal pronto (%d tomadas)", len(ids))
+    except Exception:  # noqa: BLE001
+        log.exception("não foi possível pré-calcular o consumo mensal")
 
 
 def _month(ids: list[str]) -> dict:

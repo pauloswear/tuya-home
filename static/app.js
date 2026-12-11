@@ -702,7 +702,7 @@ async function viewOverview(view, soft) {
       <div class="kpi"><div class="kpi-label">Consumo hoje</div><div class="kpi-value num" id="kToday"><span class="dash">—</span></div><div class="delta">desde 00:00</div></div>
       <div class="kpi"><div class="kpi-label">Custo hoje</div><div class="kpi-value num money" id="kCost"><span class="dash">—</span></div><div class="delta">a ${F.brl(S.tariff)}/kWh</div></div>
       <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta">no ritmo da potência atual</div></div>
-      <div class="kpi"><div class="kpi-label">Consumo · mês</div><div class="kpi-value num" id="kM"><span class="dash">—</span></div><div class="delta" id="kMCmp">&nbsp;</div><div class="meter" id="kMeter" hidden><span class="meter-fill"></span><span class="meter-mark"></span></div></div>
+${monthKpi()}
     </section>
     <section class="panel" style="margin-bottom:var(--gap)" aria-labelledby="hSplit">
       <header><h2 id="hSplit">Para onde vai a potência agora</h2><span class="meta num">${fig(F.w(total), "W")} no total</span></header>
@@ -736,7 +736,6 @@ async function viewOverview(view, soft) {
     catch (err) { toast(err.message, true); }
   };
   wireOutlets(view);
-  loadMonth(view);
   view.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.sort;
     S.sort = S.sort.key === k ? { key: k, dir: S.sort.dir === "asc" ? "desc" : "asc" } : { key: k, dir: k === "name" ? "asc" : "desc" };
@@ -747,6 +746,7 @@ async function viewOverview(view, soft) {
   // figures that need the history
   try {
     const [sum, tot] = await Promise.all([getJSON("/api/energy/summary?range=today"), getJSON("/api/energy/total?range=today")]);
+    loadMonth(view); // depois dos de hoje: não disputa o banco com eles
     if (!view.isConnected) return;
     // the total is the sum of the rows as shown
     const rows = sum.devices.map((r) => ({ ...r, kwhR: Math.round(r.kwh * 1000) / 1000 }));
@@ -806,7 +806,7 @@ async function viewDevice(view, d, soft) {
       <div class="kpi"><div class="kpi-label">Tensão</div><div class="kpi-value num">${d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Corrente</div><div class="kpi-value num">${d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Consumo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="kE"><span class="dash">—</span></div><div class="delta" id="kECost">&nbsp;</div></div>
-      <div class="kpi"><div class="kpi-label">Consumo · mês</div><div class="kpi-value num" id="kM"><span class="dash">—</span></div><div class="delta" id="kMCmp">&nbsp;</div><div class="meter" id="kMeter" hidden><span class="meter-fill"></span><span class="meter-mark"></span></div></div>
+${monthKpi()}
     </section>` : ""}
     <div class="grid top">
       ${d.metering ? `
@@ -866,25 +866,37 @@ async function viewDevice(view, d, soft) {
 }
 
 // Consumo do mês, comparado ao mesmo ponto do mês anterior (comparação justa) e ao total dele.
+// money: o valor grande é o custo (tela Consumo); senão é a energia.
+const monthKpi = (money = false) => `<div class="kpi" data-month="${money ? "brl" : "kwh"}"><div class="kpi-label">${money ? "Custo" : "Consumo"} · mês</div>
+  <div class="kpi-value num ${money ? "money" : ""}" id="kM"><span class="dash">—</span></div>
+  <div class="delta" id="kMCost">&nbsp;</div><div class="delta" id="kMCmp"></div>
+  <div class="meter" id="kMeter" hidden><span class="meter-fill"></span><span class="meter-mark"></span></div></div>`;
+
 async function loadMonth(view, d) {
   try {
     const m = await getJSON(d ? `/api/devices/${encodeURIComponent(d.id)}/month` : "/api/energy/month");
-    if (!view.isConnected) return;
+    if (!view.isConnected || !view.querySelector("#kM")) return;
+    const brl = (kwh) => F.brl(Math.round(kwh * 1000) / 1000 * S.tariff);
+    const money = view.querySelector("[data-month]").dataset.month === "brl";
     const prevName = new Date(m.prev_start * 1000).toLocaleDateString("pt-BR", { month: "long" });
-    view.querySelector("#kM").innerHTML = fig(F.kwh(m.month_kwh), "kWh");
+    // previsão do fechamento no ritmo do mês até agora (só a partir de 3 dias, antes é ruído)
+    const proj = m.elapsed_fraction >= 0.1 ? m.month_kwh / m.elapsed_fraction : null;
+    view.querySelector("#kM").innerHTML = money ? brl(m.month_kwh) : fig(F.kwh(m.month_kwh), "kWh");
+    view.querySelector("#kMCost").textContent = (money ? `${F.kwh(m.month_kwh)} kWh até agora` : `${brl(m.month_kwh)} até agora`)
+      + (proj != null ? ` · deve fechar em ${money ? brl(proj) : `${F.kwh(proj)} kWh (${brl(proj)})`}` : "");
     const cmp = view.querySelector("#kMCmp"), meter = view.querySelector("#kMeter");
-    if (!m.prev_complete || !m.prev_kwh) { cmp.textContent = `${F.brl(Math.round(m.month_kwh * 1000) / 1000 * S.tariff)} · sem dado de ${prevName}`; return; }
+    if (!m.prev_complete || !m.prev_kwh) { cmp.textContent = `Sem dado de ${prevName} para comparar.`; return; }
     const ref = m.prev_same_kwh ?? 0;
     const pct = ref > 0 ? (m.month_kwh - ref) / ref : null;
-    cmp.textContent = pct == null ? `${prevName}: ${F.kwh(m.prev_kwh)} kWh no mês`
-      : `${pct >= 0 ? "+" : "−"}${F.pct(Math.abs(pct))} vs. mesmo ponto de ${prevName}`;
+    cmp.textContent = (pct == null ? "" : `${pct >= 0 ? "+" : "−"}${F.pct(Math.abs(pct))} vs. mesmo ponto de ${prevName}. `)
+      + `${prevName[0].toUpperCase() + prevName.slice(1)} fechou em ${money ? brl(m.prev_kwh) : `${F.kwh(m.prev_kwh)} kWh (${brl(m.prev_kwh)})`}.`;
     const top = Math.max(m.prev_kwh, m.month_kwh);
     meter.hidden = false;
     meter.querySelector(".meter-fill").style.width = `${(m.month_kwh / top) * 100}%`;
     meter.querySelector(".meter-mark").style.left = `${(m.prev_kwh / top) * 100}%`;
     meter.setAttribute("role", "img");
-    meter.setAttribute("aria-label", `${F.kwh(m.month_kwh)} kWh este mês; ${prevName} fechou em ${F.kwh(m.prev_kwh)} kWh`);
-    meter.title = `${prevName} inteiro: ${F.kwh(m.prev_kwh)} kWh · até este ponto: ${F.kwh(ref)} kWh`;
+    meter.setAttribute("aria-label", `Este mês: ${F.kwh(m.month_kwh)} kWh; ${prevName} inteiro: ${F.kwh(m.prev_kwh)} kWh`);
+    meter.title = `Barra: este mês até agora · traço: ${prevName} inteiro (${F.kwh(m.prev_kwh)} kWh)`;
   } catch { /* deixa o travessão */ }
 }
 
@@ -1083,10 +1095,11 @@ async function viewEnergy(view, soft) {
           <input class="input num" id="tariff" name="tariff" type="number" inputmode="decimal" step="0.01" min="0" value="${S.tariff}" style="width:96px;height:36px"> R$/kWh</label></div>
     </div>
     <section class="kpis" aria-label="Totais do período">
-      <div class="kpi"><div class="kpi-label">Energia</div><div class="kpi-value num" id="eK"><span class="dash">—</span></div></div>
-      <div class="kpi lead"><div class="kpi-label">Custo</div><div class="kpi-value num money" id="eC"><span class="dash">—</span></div></div>
+      <div class="kpi"><div class="kpi-label">Energia · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="eK"><span class="dash">—</span></div></div>
+      <div class="kpi lead"><div class="kpi-label">Custo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num money" id="eC"><span class="dash">—</span></div></div>
       <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="eP"><span class="dash">—</span></div><div class="delta" id="ePNote">pela potência média do período</div></div>
       <div class="kpi"><div class="kpi-label">Potência média</div><div class="kpi-value num" id="eA"><span class="dash">—</span></div></div>
+      ${monthKpi(true)}
     </section>
     <div class="grid top">
       <section class="panel span-7 grow-panel" aria-labelledby="hTot">
@@ -1104,6 +1117,7 @@ async function viewEnergy(view, soft) {
 
   try {
     const [sum, tot] = await Promise.all([getJSON(`/api/energy/summary?range=${S.range}`), getJSON(`/api/energy/total?range=${S.range}`)]);
+    loadMonth(view);
     if (!view.isConnected) return;
     // cada linha entra com a parte só dela: a de fora sem as de dentro, para a soma bater com o total
     const names = new Map(sum.devices.map((r) => [r.id, r.name]));
