@@ -365,6 +365,55 @@ def device_energy(device_id: str, range: str = "24h"):
     return service.energy.series(device_id, since, buckets, width)
 
 
+@app.get("/api/devices/{device_id}/month")
+def device_month(device_id: str):
+    """Consumo do mês corrente e do anterior (inteiro e até o mesmo ponto do mês)."""
+    _require()
+    return _month([device_id])
+
+
+@app.get("/api/energy/month")
+def energy_month():
+    """Mês da casa: só as tomadas de fora (as de dentro já estão na medição delas)."""
+    _require()
+    metered = [d for d in service.devices() if d["metering"]]
+    parent, _ = _nesting(metered)
+    return _month([d["id"] for d in metered if d["id"] not in parent])
+
+
+def _month(ids: list[str]) -> dict:
+    now = time.time()
+    lt = time.localtime(now)
+    m0 = time.mktime((lt.tm_year, lt.tm_mon, 1, 0, 0, 0, 0, 0, -1))
+    py, pm = (lt.tm_year, lt.tm_mon - 1) if lt.tm_mon > 1 else (lt.tm_year - 1, 12)
+    p0 = time.mktime((py, pm, 1, 0, 0, 0, 0, 0, -1))
+    same = min(m0, p0 + (now - m0))
+    n = int((now - p0) // 3600) + 2
+    vals: list[float | None] = [None] * n
+    for device_id in ids:
+        s = service.energy.series(device_id, p0, n, 3600.0)
+        dv = s["kwh_measured"] if s["has_measured"] else s["kwh_estimated"]
+        if s["has_measured"]:  # medido: hora sem relatório conta como sem dado só antes do 1º
+            first = next((i for i, v in enumerate(dv) if v), None)
+            dv = [None if first is None or i < first else v for i, v in enumerate(dv)]
+        vals = [b if a is None else a if b is None else a + b for a, b in zip(vals, dv)]
+
+    def tot(a: float, b: float) -> float | None:
+        xs = [v for i, v in enumerate(vals) if a <= p0 + i * 3600 < b and v is not None]
+        return round(sum(xs), 4) if xs else None
+
+    first_i = next((i for i, v in enumerate(vals) if v is not None), None)
+    first_ts = None if first_i is None else p0 + first_i * 3600
+    return {
+        "month_kwh": tot(m0, now + 3600) or 0.0,
+        "prev_kwh": tot(p0, m0),
+        "prev_same_kwh": tot(p0, same),
+        # mês anterior só vale para comparar se há dado desde o começo dele
+        "prev_complete": first_ts is not None and first_ts < p0 + 86400,
+        "month_start": m0, "prev_start": p0, "elapsed_fraction": round((now - m0) / (time.mktime((lt.tm_year + (lt.tm_mon == 12), lt.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1)) - m0), 4),
+    }
+
+
 def _nesting(metered: list[dict]) -> tuple[dict[str, str], dict[str, list[str]]]:
     """Pais válidos (só entre tomadas com medição presentes) e filhos diretos de cada uma.
     Uma tomada cujo pai sumiu da conta volta a contar como de fora."""

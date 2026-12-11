@@ -531,11 +531,11 @@ function monotonePath(pts) {
   return d;
 }
 let gradSeq = 0;
-function areaChart(el, { since, step, values, unit, fmt, height = 220, subtitle }) {
+function areaChart(el, { since, step, values, unit, fmt, height = 220, subtitle, bars = false }) {
   el.innerHTML = "";
   // começa no primeiro intervalo com leitura (o painel não tem dados de antes)
   const first = values.findIndex((v) => v != null);
-  if (first < 0 || values.filter((v) => v != null).length < 2) {
+  if (first < 0 || values.filter((v) => v != null).length < (bars ? 1 : 2)) {
     el.innerHTML = '<p class="empty-note">Ainda sem leituras suficientes neste período. O painel grava a potência a cada 5 s enquanto está rodando.</p>';
     return;
   }
@@ -547,7 +547,8 @@ function areaChart(el, { since, step, values, unit, fmt, height = 220, subtitle 
   const tickStep = yt[1] - yt[0];
   const tickLab = (v) => `${nf(tickStep >= 1 ? 0 : tickStep >= 0.1 ? 1 : 2).format(v)} ${unit}`;
   const padL = Math.max(...yt.map((v) => tickLab(v).length)) * 6.6 + 14, padR = 8, padT = 10, padB = 26;
-  const x = (i) => padL + (n === 1 ? 0 : (i * (W - padL - padR)) / (n - 1));
+  const bw = (W - padL - padR) / n;
+  const x = bars ? (i) => padL + (i + 0.5) * bw : (i) => padL + (n === 1 ? 0 : (i * (W - padL - padR)) / (n - 1));
   const y = (v) => padT + (1 - v / top) * (H - padT - padB);
   // segmentos contínuos (quebra onde não há leitura)
   const segs = []; let cur = [];
@@ -571,8 +572,8 @@ function areaChart(el, { since, step, values, unit, fmt, height = 220, subtitle 
       <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="var(--data)" stop-opacity=".38"/><stop offset="100%" stop-color="var(--data)" stop-opacity="0"/></linearGradient></defs>
       ${yt.map((v) => `<line x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="${padL - 10}" y="${y(v) + 4}" text-anchor="end">${tickLab(v)}</text>`).join("")}
-      <path d="${areas}" fill="url(#${gid})"/>
-      <path d="${lines}" class="ln"/>
+      ${bars ? values.map((v, i) => (v == null || v <= 0 ? "" : `<rect class="bar" x="${(x(i) - bw * 0.36).toFixed(1)}" width="${Math.max(1, bw * 0.72).toFixed(1)}" y="${y(v).toFixed(1)}" height="${(base - y(v)).toFixed(1)}" rx="${Math.min(2, bw * 0.15).toFixed(1)}"/>`)).join("")
+        : `<path d="${areas}" fill="url(#${gid})"/><path d="${lines}" class="ln"/>`}
       ${xl.map((i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${x(i) < padL + 20 ? "start" : x(i) > W - 30 ? "end" : "middle"}">${tLabel(i)}</text>`).join("")}
       <line class="hover-rule" y1="${padT}" y2="${base}" x1="0" x2="0" opacity="0"/>
       <circle class="hover-dot" r="4.5" cx="0" cy="0" opacity="0"/>
@@ -581,7 +582,7 @@ function areaChart(el, { since, step, values, unit, fmt, height = 220, subtitle 
   const svg = el.querySelector("svg"), tip = el.querySelector(".chart-tip"), rule = svg.querySelector(".hover-rule"), dot = svg.querySelector(".hover-dot");
   const move = (ev) => {
     const r = svg.getBoundingClientRect(), px = ((ev.clientX - r.left) / r.width) * W;
-    let i = Math.round(((px - padL) / (W - padL - padR)) * (n - 1));
+    let i = bars ? Math.floor((px - padL) / bw) : Math.round(((px - padL) / (W - padL - padR)) * (n - 1));
     i = Math.max(0, Math.min(n - 1, i));
     const v = values[i];
     rule.setAttribute("x1", x(i)); rule.setAttribute("x2", x(i)); rule.setAttribute("opacity", 1);
@@ -601,8 +602,19 @@ function drawPower(el, s, height = 220) {
 }
 function drawKwh(el, s, kwh, height = 220) {
   // o último intervalo ainda está em andamento: mostrá-lo pareceria uma queda de consumo
-  const closed = s.since + kwh.length * s.bucket_seconds > s.until + 1 ? kwh.slice(0, -1) : kwh;
-  areaChart(el, { since: s.since, step: s.bucket_seconds, values: closed.map((v) => (v == null ? null : v * 1000)), unit: "Wh", fmt: (v) => nf(v >= 10 || v === 0 ? 0 : 1).format(v), height, subtitle: "Energia por intervalo" });
+  let since = s.since, step = s.bucket_seconds, vals = kwh;
+  // a nuvem entrega o consumo medido por hora: em intervalos menores ele cai num só
+  // e os outros ficam zerados (serrilhado). Junta em horas cheias nesse caso.
+  if (s.has_measured && step < 3600) {
+    const h0 = Math.floor(since / 3600) * 3600, out = [];
+    vals.forEach((v, i) => {
+      const g = Math.floor((since + i * step - h0) / 3600);
+      if (v != null) out[g] = (out[g] ?? 0) + v; else if (!(g in out)) out[g] = null;
+    });
+    since = h0; step = 3600; vals = Array.from(out, (v) => v ?? null);
+  }
+  const closed = since + vals.length * step > s.until + 1 ? vals.slice(0, -1) : vals;
+  areaChart(el, { since, step, values: closed.map((v) => (v == null ? null : v * 1000)), unit: "Wh", fmt: (v) => nf(v >= 10 || v === 0 ? 0 : 1).format(v), height, subtitle: "Energia por intervalo" });
 }
 const RANGE_LABEL = { today: "Hoje", "24h": "24 h", "7d": "7 dias", "30d": "30 dias" };
 const rangeSeg = (cur) => `<div class="seg" role="group" aria-label="Período">${Object.entries(RANGE_LABEL).map(([k, l]) => `<button type="button" data-range="${k}" aria-pressed="${cur === k}">${l}</button>`).join("")}</div>`;
@@ -690,6 +702,7 @@ async function viewOverview(view, soft) {
       <div class="kpi"><div class="kpi-label">Consumo hoje</div><div class="kpi-value num" id="kToday"><span class="dash">—</span></div><div class="delta">desde 00:00</div></div>
       <div class="kpi"><div class="kpi-label">Custo hoje</div><div class="kpi-value num money" id="kCost"><span class="dash">—</span></div><div class="delta">a ${F.brl(S.tariff)}/kWh</div></div>
       <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta">no ritmo da potência atual</div></div>
+      <div class="kpi"><div class="kpi-label">Consumo · mês</div><div class="kpi-value num" id="kM"><span class="dash">—</span></div><div class="delta" id="kMCmp">&nbsp;</div><div class="meter" id="kMeter" hidden><span class="meter-fill"></span><span class="meter-mark"></span></div></div>
     </section>
     <section class="panel" style="margin-bottom:var(--gap)" aria-labelledby="hSplit">
       <header><h2 id="hSplit">Para onde vai a potência agora</h2><span class="meta num">${fig(F.w(total), "W")} no total</span></header>
@@ -723,6 +736,7 @@ async function viewOverview(view, soft) {
     catch (err) { toast(err.message, true); }
   };
   wireOutlets(view);
+  loadMonth(view);
   view.querySelectorAll("[data-sort]").forEach((b) => (b.onclick = () => {
     const k = b.dataset.sort;
     S.sort = S.sort.key === k ? { key: k, dir: S.sort.dir === "asc" ? "desc" : "asc" } : { key: k, dir: k === "name" ? "asc" : "desc" };
@@ -792,6 +806,7 @@ async function viewDevice(view, d, soft) {
       <div class="kpi"><div class="kpi-label">Tensão</div><div class="kpi-value num">${d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Corrente</div><div class="kpi-value num">${d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Consumo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="kE"><span class="dash">—</span></div><div class="delta" id="kECost">&nbsp;</div></div>
+      <div class="kpi"><div class="kpi-label">Consumo · mês</div><div class="kpi-value num" id="kM"><span class="dash">—</span></div><div class="delta" id="kMCmp">&nbsp;</div><div class="meter" id="kMeter" hidden><span class="meter-fill"></span><span class="meter-mark"></span></div></div>
     </section>` : ""}
     <div class="grid top">
       ${d.metering ? `
@@ -835,6 +850,7 @@ async function viewDevice(view, d, soft) {
   wireRange(view);
   if (S.auth?.schedules && mainSwitch(d)) loadSchedules(view, d);
 
+  if (d.metering) loadMonth(view, d);
   if (d.metering) {
     try {
       const s = await getJSON(`/api/devices/${encodeURIComponent(d.id)}/energy?range=${S.range}`);
@@ -847,6 +863,29 @@ async function viewDevice(view, d, soft) {
       view.querySelector("#cUseNote").textContent = (s.has_measured ? "Medido pela tomada (importado da nuvem)." : "Calculado pela potência lida a cada 5 s.") + ` Pico de ${F.w(s.peak_power_w) ?? "—"} W no período.`;
     } catch (e) { view.querySelector("#cUse").innerHTML = `<p class="empty-note">Histórico indisponível: ${esc(e.message)}</p>`; }
   }
+}
+
+// Consumo do mês, comparado ao mesmo ponto do mês anterior (comparação justa) e ao total dele.
+async function loadMonth(view, d) {
+  try {
+    const m = await getJSON(d ? `/api/devices/${encodeURIComponent(d.id)}/month` : "/api/energy/month");
+    if (!view.isConnected) return;
+    const prevName = new Date(m.prev_start * 1000).toLocaleDateString("pt-BR", { month: "long" });
+    view.querySelector("#kM").innerHTML = fig(F.kwh(m.month_kwh), "kWh");
+    const cmp = view.querySelector("#kMCmp"), meter = view.querySelector("#kMeter");
+    if (!m.prev_complete || !m.prev_kwh) { cmp.textContent = `${F.brl(Math.round(m.month_kwh * 1000) / 1000 * S.tariff)} · sem dado de ${prevName}`; return; }
+    const ref = m.prev_same_kwh ?? 0;
+    const pct = ref > 0 ? (m.month_kwh - ref) / ref : null;
+    cmp.textContent = pct == null ? `${prevName}: ${F.kwh(m.prev_kwh)} kWh no mês`
+      : `${pct >= 0 ? "+" : "−"}${F.pct(Math.abs(pct))} vs. mesmo ponto de ${prevName}`;
+    const top = Math.max(m.prev_kwh, m.month_kwh);
+    meter.hidden = false;
+    meter.querySelector(".meter-fill").style.width = `${(m.month_kwh / top) * 100}%`;
+    meter.querySelector(".meter-mark").style.left = `${(m.prev_kwh / top) * 100}%`;
+    meter.setAttribute("role", "img");
+    meter.setAttribute("aria-label", `${F.kwh(m.month_kwh)} kWh este mês; ${prevName} fechou em ${F.kwh(m.prev_kwh)} kWh`);
+    meter.title = `${prevName} inteiro: ${F.kwh(m.prev_kwh)} kWh · até este ponto: ${F.kwh(ref)} kWh`;
+  } catch { /* deixa o travessão */ }
 }
 
 // ------------------------------------------------------ tomada aninhada
