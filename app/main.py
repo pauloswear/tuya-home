@@ -391,11 +391,7 @@ def _month(ids: list[str]) -> dict:
     n = int((now - p0) // 3600) + 2
     vals: list[float | None] = [None] * n
     for device_id in ids:
-        s = service.energy.series(device_id, p0, n, 3600.0)
-        dv = s["kwh_measured"] if s["has_measured"] else s["kwh_estimated"]
-        if s["has_measured"]:  # medido: hora sem relatório conta como sem dado só antes do 1º
-            first = next((i for i, v in enumerate(dv) if v), None)
-            dv = [None if first is None or i < first else v for i, v in enumerate(dv)]
+        dv = service.energy.hourly_kwh(device_id, p0, n)
         vals = [b if a is None else a if b is None else a + b for a, b in zip(vals, dv)]
 
     def tot(a: float, b: float) -> float | None:

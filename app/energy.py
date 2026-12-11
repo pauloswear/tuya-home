@@ -170,6 +170,37 @@ class EnergyStore:
             "last_voltage_v": next((v for _, _, v, _ in reversed(rows) if v is not None), None),
         }
 
+    def hourly_kwh(self, device_id: str, since: float, hours: int) -> list[float | None]:
+        """kWh por hora desde ``since``, agregado no banco (leve para semanas de dados).
+        Usa o medido pela tomada se houver; senão estima pela potência média da hora
+        vezes o tempo coberto pelas leituras. None = hora sem dado."""
+        from sqlalchemy import Integer, cast, func
+        def hour(col):
+            x = (col - since) / 3600
+            return func.floor(x) if self.kind == "mysql" else cast(x, Integer)
+        h = hour(energy_reports.c.ts).label("h")
+        rep = self._q(select(h, func.sum(energy_reports.c.kwh))
+                      .where(energy_reports.c.device_id == device_id, energy_reports.c.ts >= since)
+                      .group_by(h))
+        out: list[float | None] = [None] * hours
+        if rep:
+            first = min(int(i) for i, _ in rep)
+            for i in range(max(first, 0), hours):
+                out[i] = 0.0
+            for i, k in rep:
+                if 0 <= int(i) < hours:
+                    out[int(i)] = (out[int(i)] or 0.0) + float(k or 0)
+            return out
+        h = hour(samples.c.ts).label("h")
+        rows = self._q(select(h, func.avg(samples.c.power_w), func.min(samples.c.ts), func.max(samples.c.ts))
+                       .where(samples.c.device_id == device_id, samples.c.ts >= since, samples.c.power_w.is_not(None))
+                       .group_by(h))
+        for i, avg, t0, t1 in rows:
+            if 0 <= int(i) < hours and avg is not None:
+                span = min(3600.0, float(t1) - float(t0) + 5)
+                out[int(i)] = float(avg) * span / 3_600_000
+        return out
+
     def totals(self, device_ids: list[str], since: float) -> dict[str, float]:
         out = {}
         for d in device_ids:
