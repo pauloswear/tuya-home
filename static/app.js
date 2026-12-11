@@ -701,7 +701,7 @@ async function viewOverview(view, soft) {
       <div class="kpi lead"><div class="kpi-label">Potência agora</div><div class="kpi-value num">${fig(F.w(total), "W")}</div><div class="delta">${onCount} de ${devs.length} tomadas ligadas</div></div>
       <div class="kpi"><div class="kpi-label">Consumo hoje</div><div class="kpi-value num" id="kToday"><span class="dash">—</span></div><div class="delta">desde 00:00</div></div>
       <div class="kpi"><div class="kpi-label">Custo hoje</div><div class="kpi-value num money" id="kCost"><span class="dash">—</span></div><div class="delta">a ${F.brl(S.tariff)}/kWh</div></div>
-      <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo das últimas 24 h</div></div>
+      <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo dos últimos 7 dias</div></div>
 ${monthKpi()}
     </section>
     <section class="panel" style="margin-bottom:var(--gap)" aria-labelledby="hSplit">
@@ -878,12 +878,14 @@ async function loadMonth(view, d) {
     const brl = (kwh) => F.brl(Math.round(kwh * 1000) / 1000 * S.tariff);
     const money = view.querySelector("[data-month]").dataset.month === "brl";
     const prevName = new Date(m.prev_start * 1000).toLocaleDateString("pt-BR", { month: "long" });
-    // projeções: no ritmo das últimas 24 h (mesma base em todas as telas)
+    // projeções: no ritmo médio dos últimos 7 dias (mesma base em todas as telas)
     const proj = m.month_end_kwh;
     const kp = view.querySelector("#kProj");
     if (kp) {
-      kp.innerHTML = m.last24_kwh == null ? '<span class="dash">—</span>' : F.brl(m.last24_kwh * 30 * S.tariff);
-      view.querySelector("#kProjNote").textContent = m.last24_kwh == null ? "sem 24 h de leitura ainda" : `${F.kwh(m.last24_kwh)} kWh nas últimas 24 h × 30`;
+      const days = Math.round(m.daily_basis_h / 24);
+      kp.innerHTML = m.daily_kwh == null ? '<span class="dash">—</span>' : F.brl(m.daily_kwh * 30 * S.tariff);
+      view.querySelector("#kProjNote").textContent = m.daily_kwh == null ? "sem 24 h de leitura ainda"
+        : `${F.kwh(m.daily_kwh)} kWh/dia (média de ${days} dia${days > 1 ? "s" : ""}) × 30`;
     }
     view.querySelector("#kM").innerHTML = money ? brl(m.month_kwh) : fig(F.kwh(m.month_kwh), "kWh");
     view.querySelector("#kMCost").textContent = (money ? `${F.kwh(m.month_kwh)} kWh até agora` : `${brl(m.month_kwh)} até agora`)
@@ -1101,7 +1103,7 @@ async function viewEnergy(view, soft) {
     <section class="kpis" aria-label="Totais do período">
       <div class="kpi"><div class="kpi-label">Energia · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="eK"><span class="dash">—</span></div></div>
       <div class="kpi lead"><div class="kpi-label">Custo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num money" id="eC"><span class="dash">—</span></div></div>
-      <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo das últimas 24 h</div></div>
+      <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo dos últimos 7 dias</div></div>
       <div class="kpi"><div class="kpi-label">Potência média</div><div class="kpi-value num" id="eA"><span class="dash">—</span></div></div>
       ${monthKpi(true)}
     </section>

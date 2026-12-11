@@ -24,12 +24,14 @@ from .db import database_url, device_parents, energy_reports, make_engine, migra
 
 log = logging.getLogger("tuya-dash")
 
+SAMPLE_S = 5  # intervalo das leituras de potência (polling do status)
 MAX_HOLD_S = 30 * 60  # não estende uma leitura de potência por mais de 30 min
 
 
 class EnergyStore:
     def __init__(self, data_dir: Path):
         self._lock = threading.Lock()
+        self._bcache: dict[tuple[str, float], dict[float, tuple | None]] = {}
         self._hcache: dict[str, tuple[float, float, dict[float, float]]] = {}  # id -> (início, horas fechadas até, kWh/h)
         self.error: str | None = None
         url, self.kind = database_url(data_dir)
@@ -81,6 +83,10 @@ class EnergyStore:
             return
         self._q(insert(samples).values(device_id=device_id, ts=ts or time.time(),
                                        power_w=power_w, voltage_v=voltage_v, current_a=current_a))
+        if ts and ts < time.time() - 120:  # leitura antiga (importada da nuvem): refaz o cache
+            for k in [k for k in self._bcache if k[0] == device_id]:
+                del self._bcache[k]
+            self._hcache.pop(device_id, None)
 
     def add_energy(self, device_id: str, kwh: float, ts: float):
         if kwh is None or kwh <= 0:
@@ -112,67 +118,92 @@ class EnergyStore:
 
     # ------------------------------------------------------------------ leitura
     def series(self, device_id: str, since: float, buckets: int = 96, width: float | None = None) -> dict:
-        """Série de potência agregada em ``buckets`` intervalos + kWh por intervalo."""
+        """Série de potência agregada em ``buckets`` intervalos + kWh por intervalo.
+        A agregação é feita no banco (um dia são ~17 mil leituras por tomada; 30 dias,
+        meio milhão): volta uma linha por intervalo."""
         now = time.time()
         width = width or max((now - since) / buckets, 1)
-        rows = self._q(
-            select(samples.c.ts, samples.c.power_w, samples.c.voltage_v, samples.c.current_a)
-            .where(samples.c.device_id == device_id, samples.c.ts >= since - MAX_HOLD_S)
-            .order_by(samples.c.ts)
-        )
+        rows = self._bucket_rows(device_id, since, width, buckets)
         reports = self._q(
             select(energy_reports.c.ts, energy_reports.c.kwh)
             .where(energy_reports.c.device_id == device_id, energy_reports.c.ts >= since)
-            .order_by(energy_reports.c.ts)
+        )
+        last_v = self._q(
+            select(samples.c.voltage_v)
+            .where(samples.c.device_id == device_id, samples.c.ts >= since, samples.c.voltage_v.is_not(None))
+            .order_by(samples.c.ts.desc()).limit(1)
         )
 
-        power_rows = [(t, p) for t, p, _, _ in rows if p is not None]
-        est = [0.0] * buckets
-        covered = [0.0] * buckets  # segundos do intervalo cobertos por alguma leitura
-        # integração "segura o último valor" (degrau), limitada a MAX_HOLD_S
-        for i, (t, p) in enumerate(power_rows):
-            end = power_rows[i + 1][0] if i + 1 < len(power_rows) else now
-            end = min(end, t + MAX_HOLD_S)
-            start = max(t, since)
-            if end <= start:
+        est: list[float | None] = [None] * buckets
+        avg_power: list[float | None] = [None] * buckets
+        covered_total, count, peak = 0.0, 0, None
+        for bi, avg, n, t0, t1, mx in rows:
+            bi = int(bi)
+            if not 0 <= bi < buckets or avg is None:
                 continue
-            # distribui a energia pelos buckets atravessados
-            b = int((start - since) // width)
-            cur = start
-            while cur < end and b < buckets:
-                bend = min(end, since + (b + 1) * width)
-                est[b] += p * (bend - cur) / 3_600_000  # W·s -> kWh
-                covered[b] += bend - cur
-                cur = bend
-                b += 1
+            # tempo coberto: leituras a cada ~5 s, limitado ao intervalo e ao vão entre a 1ª e a última
+            cov = min(width, float(t1) - float(t0) + SAMPLE_S, int(n) * SAMPLE_S * 2)
+            avg_power[bi] = round(float(avg), 2)
+            est[bi] = round(float(avg) * cov / 3_600_000, 5)
+            covered_total += cov
+            count += int(n)
+            peak = float(mx) if peak is None else max(peak, float(mx))
 
         measured = [0.0] * buckets
         for t, kwh in reports:
-            b = min(int((t - since) // width), buckets - 1)
-            measured[b] += kwh
+            measured[min(int((t - since) // width), buckets - 1)] += kwh
 
-        # média sobre o tempo coberto; None onde não há leitura (antes do painel rodar, lacunas)
-        avg_power: list[float | None] = [
-            round(est[b] * 3_600_000 / covered[b], 2) if covered[b] >= 1 else None
-            for b in range(buckets)
-        ]
-
-        in_range = [r for r in rows if r[0] >= since]
         return {
             "since": since,
             "until": now,
             "bucket_seconds": width,
             "avg_power_w": avg_power,
-            "kwh_estimated": [round(x, 5) if covered[i] >= 1 else None for i, x in enumerate(est)],
-            "kwh_measured": [round(x, 5) for x in measured],
-            "total_kwh_estimated": round(sum(est), 4),
-            "coverage_s": round(sum(covered)),
+            "kwh_estimated": est,
+            "kwh_measured": [round(v, 5) for v in measured],
+            "total_kwh_estimated": round(sum(v or 0 for v in est), 4),
+            "coverage_s": round(covered_total),
             "total_kwh_measured": round(sum(measured), 4),
             "has_measured": bool(reports),
-            "peak_power_w": max((p for _, p in power_rows if _ >= since), default=None),
-            "samples": len(in_range),
-            "last_voltage_v": next((v for _, _, v, _ in reversed(rows) if v is not None), None),
+            "peak_power_w": peak,
+            "samples": count,
+            "last_voltage_v": last_v[0][0] if last_v else None,
         }
+
+    def _bucket_rows(self, device_id: str, since: float, width: float, buckets: int) -> list[tuple]:
+        """(índice, média W, nº leituras, 1º ts, último ts, máx W) por intervalo.
+        Intervalos fechados ficam em memória por (tomada, largura) quando a grade é
+        fixa (``since`` múltiplo de ``width``); só o resto é agregado no banco."""
+        from sqlalchemy import Integer, cast, func
+        key = (device_id, width)
+        grid = abs(since / width - round(since / width)) < 1e-6
+        cache = self._bcache.setdefault(key, {}) if grid else {}
+        start = since
+        while grid and start in cache:
+            start += width
+        x = (samples.c.ts - start) / width
+        b = (func.floor(x) if self.kind == "mysql" else cast(x, Integer)).label("b")
+        fresh = self._q(
+            select(b, func.avg(samples.c.power_w), func.count(samples.c.power_w),
+                   func.min(samples.c.ts), func.max(samples.c.ts), func.max(samples.c.power_w))
+            .where(samples.c.device_id == device_id, samples.c.ts >= start, samples.c.power_w.is_not(None))
+            .group_by(b)
+        )
+        got = {start + int(r[0]) * width: r[1:] for r in fresh}
+        if grid:
+            open_from = (time.time() // width) * width  # intervalo em andamento não entra no cache
+            t = start
+            while t < open_from:
+                cache[t] = got.get(t)  # None = intervalo fechado sem leitura
+                t += width
+            for t in [t for t in cache if t < since - 45 * 86400]:
+                del cache[t]
+        out = []
+        for i in range(buckets):
+            t = since + i * width
+            r = cache.get(t) if t in cache else got.get(t)
+            if r is not None:
+                out.append((i, *r))
+        return out
 
     def hourly_kwh(self, device_id: str, since: float, hours: int) -> list[float | None]:
         """kWh por hora desde ``since`` (alinhado à hora). Usa o medido pela tomada se

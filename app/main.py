@@ -51,7 +51,11 @@ def window(range: str) -> tuple[float, int, float | None]:
     if range == "1h":
         since = (now // 60) * 60 - 3540  # minutos cheios
         return since, 60, 60.0
-    return now - RANGES.get(range, 86400), BUCKETS.get(range, 96), None
+    # blocos numa grade fixa (início múltiplo da largura): os já fechados não mudam
+    # e ficam em cache no EnergyStore; o último bloco é o que está em andamento
+    span, n = RANGES.get(range, 86400), BUCKETS.get(range, 96)
+    width = span / n
+    return (now // width + 1) * width - span, n, width
 
 
 @asynccontextmanager
@@ -383,12 +387,16 @@ def energy_month():
 
 
 def _warm_month():
-    """Preenche o cache de dias fechados ao iniciar, para o 1º acesso não esperar."""
+    """Preenche o cache (mês e períodos dos gráficos) ao iniciar: o 1º acesso não espera."""
     time.sleep(10)  # deixa a lista de tomadas carregar
     try:
         ids = [d["id"] for d in service.devices() if d["metering"]]
         _month(ids)
-        log.info("cache do consumo mensal pronto (%d tomadas)", len(ids))
+        for r in ("today", "24h", "7d", "30d"):
+            since, buckets, width = window(r)
+            for i in ids:
+                service.energy.series(i, since, buckets, width)
+        log.info("cache do histórico pronto (%d tomadas)", len(ids))
     except Exception:  # noqa: BLE001
         log.exception("não foi possível pré-calcular o consumo mensal")
 
@@ -410,11 +418,12 @@ def _month(ids: list[str]) -> dict:
         xs = [v for i, v in enumerate(vals) if a <= p0 + i * 3600 < b and v is not None]
         return round(sum(xs), 4) if xs else None
 
-    # ritmo das últimas 24 h fechadas: base das projeções (o instante oscila demais
-    # e a média do mês mistura dias atípicos). Exige 20 h com leitura.
+    # ritmo diário dos últimos 7 dias (horas fechadas): base das projeções. 7 dias
+    # cobrem a semana inteira e diluem um dia atípico. Com menos histórico, usa o que
+    # houver, desde que dê ao menos 24 h de leitura.
     k = int((now - p0) // 3600)
-    win = [v for v in vals[max(0, k - 24):k] if v is not None]
-    last24 = round(sum(win) * 24 / len(win), 4) if len(win) >= 20 else None
+    win = [v for v in vals[max(0, k - 168):k] if v is not None]
+    daily = round(sum(win) * 24 / len(win), 4) if len(win) >= 24 else None
     m1 = time.mktime((lt.tm_year + (lt.tm_mon == 12), lt.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1))
     first_i = next((i for i, v in enumerate(vals) if v is not None), None)
     first_ts = None if first_i is None else p0 + first_i * 3600
@@ -424,8 +433,9 @@ def _month(ids: list[str]) -> dict:
         "prev_same_kwh": tot(p0, same),
         # mês anterior só vale para comparar se há dado desde o começo dele
         "prev_complete": first_ts is not None and first_ts < p0 + 86400,
-        "last24_kwh": last24,
-        "month_end_kwh": None if last24 is None else round((tot(m0, now + 3600) or 0.0) + last24 * (m1 - now) / 86400, 4),
+        "daily_kwh": daily,
+        "daily_basis_h": len(win),
+        "month_end_kwh": None if daily is None else round((tot(m0, now + 3600) or 0.0) + daily * (m1 - now) / 86400, 4),
         "month_start": m0, "prev_start": p0, "elapsed_fraction": round((now - m0) / (time.mktime((lt.tm_year + (lt.tm_mon == 12), lt.tm_mon % 12 + 1, 1, 0, 0, 0, 0, 0, -1)) - m0), 4),
     }
 
