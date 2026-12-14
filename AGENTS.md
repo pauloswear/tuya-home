@@ -13,6 +13,8 @@ energia, LED, bloqueio infantil) e agendamentos. Stack:
 - **Nuvem Tuya, dois canais:**
   - Controle e leitura em tempo real: `tuya-device-sharing-sdk` (login por QR, gateway
     `apigw.tuyaus.com`). Código em `app/tuya_service.py`.
+  - Potência fresca: **rede local** (protocolo LAN da Tuya, porta 6668, `tinytuya`) para as
+    tomadas que o servidor alcança; as demais seguem pela nuvem. Código em `app/tuya_local.py`.
   - Agendamentos (timers): **API Cloud oficial** da Tuya (`openapi.tuyaus.com`,
     assinatura HMAC-SHA256). Código em `app/tuya_cloud.py`.
 - **Histórico de energia:** MySQL/MariaDB quando o `.env` define `MYSQL_HOST`, senão

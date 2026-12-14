@@ -5,6 +5,7 @@ qrcode[pil]==8.2
 cryptography==50.0.2
 paho-mqtt==2.2.0
 requests==2.34.2
+tinytuya==1.22.0
 PyMySQL==1.2.4
 SQLAlchemy==2.1.8
 alembic==1.20.1

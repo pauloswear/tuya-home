@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -26,6 +27,7 @@ from tuya_sharing import (
 )
 
 from .energy import EnergyStore
+from .tuya_local import LocalReader, networks_from_env
 
 log = logging.getLogger("tuya-dash")
 
@@ -89,6 +91,7 @@ class TuyaService:
         self.data_dir = data_dir
         self.config_path = data_dir / "config.json"
         self.energy = EnergyStore(data_dir)
+        self.local = LocalReader(networks_from_env(os.environ))  # leitura pela rede; nuvem é a reserva
         self.manager: Manager | None = None
         self.rooms: dict[str, str] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
@@ -219,8 +222,10 @@ class TuyaService:
     def poll_forever(self):
         """Lê o status de todas as tomadas a cada STATUS_POLL_S segundos.
 
-        Medido em 15/11/2026: a nuvem atualiza cur_power a cada ~10 s, mas o MQTT da API de
-        compartilhamento não repassa essas leituras. Uma consulta leve resolve.
+        As tomadas alcançáveis pela rede local são lidas direto (ver tuya_local.py); as demais
+        vêm da nuvem. Medido em 14/12/2026: pela nuvem a potência só muda a cada 1,5–6 min,
+        porque a tomada só a envia quando varia bastante; o MQTT da API de compartilhamento
+        também não repassa essas leituras.
         """
         last_full = time.time()
         delay = STATUS_POLL_S
@@ -255,21 +260,38 @@ class TuyaService:
                              "at": time.time(), "next_s": delay})
 
     def refresh_status(self):
-        """Uma requisição traz status e online de todas as tomadas; só o que mudou é enviado à tela."""
-        ids = list(self.manager.device_map)
-        if not ids:
+        """Lê primeiro pela rede local (potência fresca); o que não respondeu vem da nuvem,
+        numa requisição para todas as tomadas. Só o que mudou é enviado à tela."""
+        devices = list(self.manager.device_map.values())
+        if not devices:
             return
-        resp = self.manager.customer_api.get("/v1.0/m/life/ha/devices/detail", {"devIds": ",".join(ids)})
-        if not resp.get("success"):
-            raise RuntimeError(resp.get("msg") or "falha ao consultar status")
-        for item in resp.get("result", []):
-            dev = self.manager.device_map.get(item.get("id"))
-            if not dev:
+        self.local.discover_soon(devices)
+        local = self.local.read(devices)
+        cloud: dict[str, dict] = {}
+        try:
+            resp = self.manager.customer_api.get(
+                "/v1.0/m/life/ha/devices/detail", {"devIds": ",".join(d.id for d in devices)})
+            if not resp.get("success"):
+                raise RuntimeError(resp.get("msg") or "falha ao consultar status")
+            cloud = {item.get("id"): item for item in resp.get("result", [])}
+        except Exception as e:  # noqa: BLE001
+            if not local:
+                raise
+            log.warning("nuvem falhou; seguem só as leituras pela rede local: %s", e)
+        for dev in devices:
+            item, lan = cloud.get(dev.id), local.get(dev.id)
+            if item is None and lan is None:
                 continue
-            new = {s["code"]: s["value"] for s in item.get("status", []) if "code" in s}
+            new = {s["code"]: s["value"] for s in (item or {}).get("status", []) if "code" in s}
+            online = bool(item.get("online")) if item else bool(dev.online)
+            if lan is not None:
+                # a leitura local é a mais recente; add_ele fica com a nuvem (não somar duas vezes)
+                new.update({c: v for c, v in lan.items() if c not in ENERGY_CODES})
+                online = True
             changed = [c for c, v in new.items() if dev.status.get(c) != v]
-            online_changed = bool(item.get("online")) != bool(dev.online)
-            dev.online = bool(item.get("online"))
+            online_changed = online != bool(dev.online)
+            dev.online = online
+            dev.local = lan is not None
             dev.status.update(new)
             # a cada leitura grava a potência (mesmo sem mudança), como batimento para a integração
             if not dev.online and self.metering(dev):
@@ -393,6 +415,7 @@ class TuyaService:
             "icon": icon,
             "room": self.rooms.get(device.id),
             "metering": self.metering(device),
+            "local": bool(getattr(device, "local", False)),  # última leitura veio pela rede local
             "parent_id": self.energy.parents().get(device.id),
             "dps": dps,
             "update_time": getattr(device, "update_time", None),
