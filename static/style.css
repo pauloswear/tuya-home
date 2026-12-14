@@ -43,6 +43,10 @@
   --control-height: 36px;
   --row-height: 44px;
   --nav-row: 32px;
+  /* uma cor por tomada (só na divisão da potência). Ordem fixa validada (dataviz,
+     vizinhos adjacentes): a barra segue sempre esta ordem, nunca a de potência */
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -53,6 +57,8 @@
   --positive: #2fae69; --negative: #e5566f;
   --data: #5b93e6;
   --chart-muted: #3a3a3a; --grid: #262626;
+  --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+  --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
   color-scheme: dark;
 }
 
@@ -80,8 +86,9 @@ td .src { margin-right: 6px; }
 .nav-item[aria-current] .val { color: var(--muted); }
 .nav-item .val { color: var(--faint); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .nav-item .state { width: 7px; height: 7px; border-radius: 50%; flex: none; margin: 0 4px 0 4px; border: 1.5px solid var(--muted); }
-.nav-item .state.on { background: var(--text); border-color: var(--text); }
-.nav-item .state.offline { border-style: dashed; }
+.nav-item .state.off { border-color: var(--negative); }            /* desligada: anel vermelho */
+.nav-item .state.on { background: var(--positive); border-color: var(--positive); } /* ligada: verde cheio */
+.nav-item .state.offline { border-style: dashed; }                    /* offline: tracejado, sem cor */
 /* cabeçalho da sidebar com a mesma altura da topbar: as duas linhas ficam alinhadas */
 .side-head { display: flex; align-items: center; flex: none; height: 52px; margin: 0 -12px; padding: 0 12px; border-bottom: 1px solid var(--border); }
 /* centro do 1º item (52 + 22 + 32/2 = 90) = centro do h1 (52 + 24 + 28,8/2 ≈ 90) */
@@ -161,7 +168,7 @@ td .src { margin-right: 6px; }
 
 /* the power split: where the watts go right now */
 .split { display: flex; height: 16px; gap: 3px; border-radius: 6px; overflow: hidden; background: var(--raised); }
-.split i { display: block; height: 100%; min-width: 3px; background: var(--chart-muted); border-radius: 4px; }
+.split i { display: block; height: 100%; min-width: 3px; background: var(--chart-muted); border-radius: 4px; transition: flex-grow .6s var(--ease-out), background-color var(--t-ui) ease; }
 .split i.lead { background: var(--data); }
 .split-legend { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 12px; font-size: 13px; color: var(--muted); }
 .split-legend span { white-space: nowrap; }
@@ -318,6 +325,11 @@ dialog.confirm[open] { animation: dlg-in var(--t-ui) var(--ease-out); }
 dialog.confirm[open]::backdrop { animation: fade-in var(--t-ui) ease; }
 @keyframes dlg-in { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 @keyframes fade-in { from { opacity: 0; } }
+/* leitura nova: o número entra num fade curto; trocar de página entra de leve */
+.tick { animation: tick .3s ease-out; }
+#view.tick { animation: view-in .28s var(--ease-out); }
+@keyframes tick { from { opacity: .6; } }
+@keyframes view-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* ---------- login ---------- */
 .login { min-height: 100svh; display: grid; place-items: center; padding: 24px 16px; }
@@ -365,7 +377,7 @@ dialog.confirm[open]::backdrop { animation: fade-in var(--t-ui) ease; }
   .kpi + .kpi { border-left: 0; }
   .kpi:nth-child(even) { border-left: 1px solid var(--border); }
   .kpi:nth-child(n + 3) { border-top: 1px solid var(--border); }
-  .kpi.lead .kpi-value { font-size: 28px; }
+  .kpi.lead .kpi-value { font-size: 24px; }
   table.outlets .hide-sm { display: none; }
   .kv-grid { grid-template-columns: minmax(0, 1fr); }
   .kv-grid .kv + .kv { margin-top: 8px; }
@@ -374,6 +386,70 @@ dialog.confirm[open]::backdrop { animation: fade-in var(--t-ui) ease; }
   .panel > header .seg button { flex: 1; }
 }
 .close-menu { display: none; }
+
+/* gráfico sem dado: só a nota, sem a altura reservada do gráfico */
+.chart:has(> .empty-note) { min-height: 0 !important; }
+.btn-label-sm { display: none; }
+
+/* ---------- celular ---------- */
+@media (max-width: 900px) {
+  /* tipografia um passo menor no celular */
+  :root { --fs-title: 20px; --fs-section: 15px; --fs-body: 13px; --fs-small: 12px; }
+  body { line-height: 18px; }
+  .kpi-label { font-size: 12px; }
+  /* KPI principal (potência agora) em linha própria e maior; os demais em 2 colunas */
+  .kpis:has(> .kpi.lead:first-child) .kpi.lead { grid-column: 1 / -1; }
+  .kpis:has(> .kpi.lead:first-child) .kpi.lead .kpi-value { font-size: 32px; }
+  .kpis:has(> .kpi.lead:first-child) .kpi:nth-child(2n) { border-left: 0; }
+  .kpis:has(> .kpi.lead:first-child) .kpi:nth-child(2n + 3) { border-left: 1px solid var(--border); }
+  .kpis:has(> .kpi.lead:first-child) .kpi:nth-child(n + 2) { border-top: 1px solid var(--border); }
+  .kpis:has(> .kpi.lead:first-child) .kpi:last-child:nth-child(odd) { grid-column: auto; }
+  .kpis:has(> .kpi.lead:first-child) .kpi:last-child:nth-child(even) { grid-column: 1 / -1; }
+  .kpi { padding: 12px 14px; }
+  .kpi-value { font-size: 20px; margin-top: 4px; }
+  .kpi .delta { font-size: 12px; line-height: 16px; }
+  /* título com a ação ao lado, em vez de uma linha só para o botão */
+  .title-row:has(#refreshBtn) { flex-direction: row; flex-wrap: nowrap; align-items: flex-start; gap: 12px; }
+  #refreshBtn { width: var(--control-height); padding: 0; }
+  #refreshBtn .btn-label { display: none; }
+  .meta .hint { display: none; }
+  /* menos repetição: a legenda fica só com nome e %, os watts estão na lista logo abaixo */
+  .split-legend { gap: 6px 14px; font-size: 12px; }
+  .split-legend .lg-w, .meta.hide-sm, .title-row .sub.finding { display: none; }
+  .split-legend .lg-val { margin-left: 4px; color: var(--text); font-variant-numeric: tabular-nums; }
+  /* visão geral: potência em destaque, depois hoje · custo · mês numa linha, sem notas */
+  .kpis .kpi-proj { display: none; }
+  #view:has(#outletRows) .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #view:has(#outletRows) .kpis .kpi:not(.lead) { border-left: 1px solid var(--border); border-top: 1px solid var(--border); grid-column: auto; }
+  #view:has(#outletRows) .kpis .kpi:nth-child(2) { border-left: 0; }
+  #view:has(#outletRows) .kpi:not(.lead) .delta, #view:has(#outletRows) .kpi:not(.lead) .meter { display: none; }
+  #view:has(#outletRows) .kpi:not(.lead) .kpi-value { font-size: 17px; }
+  #view:has(#outletRows) .kpi:not(.lead) .kpi-value .dash { font-size: 12px; }
+  /* nas demais telas, só a 1ª nota de cada KPI */
+  .kpi .delta + .delta { display: none; }
+  table.outlets .sub.just-on { display: none; }
+  .title-row .live-sub { display: none; }
+}
+@media (max-width: 640px) {
+  /* tabela de tomadas vira lista: liga/desliga · nome · potência (e o consumo de hoje embaixo) */
+  .panel.flush .table-wrap { overflow: visible; }
+  table.outlets thead { display: none; }
+  table.outlets, table.outlets tbody { display: block; }
+  table.outlets tr { display: grid; grid-template-columns: calc(var(--card-pad) + 48px) minmax(0, 1fr) auto; grid-template-areas: "sw name pw" "sw name kwh";
+    align-items: center; column-gap: 8px; padding: 12px var(--card-pad) 12px 0; border-bottom: 1px solid var(--rule); }
+  table.outlets tbody tr:last-child { border-bottom: 0; }
+  table.outlets td { display: block; padding: 0; border: 0; }
+  table.outlets td.n { text-align: right; }
+  table.outlets td:first-child { grid-area: sw; width: auto; padding-left: var(--card-pad); }
+  table.outlets td.name-cell { grid-area: name; min-width: 0; }
+  table.outlets td.name-cell b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  table.outlets td:nth-child(3) { grid-area: pw; font-size: 15px; font-weight: 500; }
+  table.outlets td:nth-child(5) { grid-area: kwh; font-size: var(--fs-small); color: var(--muted); }
+  table.outlets td:nth-child(5) .zero { color: var(--faint); }
+  table.outlets td:nth-child(5)::after { content: " hoje"; }
+  table.outlets tbody tr:hover td { background: none; }
+  table.outlets tbody tr:active { background: var(--raised); }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation-duration: 0ms !important; }
 }

@@ -190,8 +190,75 @@ function scheduleRender() {
     const a = document.activeElement;
     const busy = a && document.getElementById("view")?.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && a.type !== "checkbox";
     if (busy) return scheduleRender();
-    route({ soft: true });
+    if (viewSig() === S.renderedSig) patchLive(); else route({ soft: true });
   }, 500);
+}
+
+// O que, se mudar, pede redesenhar a tela inteira. A medição (W, V, A, kWh) e a origem
+// da leitura não entram: elas são atualizadas no lugar, sem piscar (patchLive).
+const LIVE_CODES = new Set(["cur_power", "cur_voltage", "cur_current", "add_ele"]);
+const shapeSig = (d) => (d ? JSON.stringify([d.id, d.name, d.online, d.room, d.parent_id,
+  d.dps.filter((x) => !LIVE_CODES.has(x.code)).map((x) => [x.code, x.value])]) : "-");
+function viewSig() {
+  const h = location.hash.replace(/^#/, "") || "/";
+  if (h.startsWith("/tomada/")) return h + shapeSig(S.devices.get(decodeURIComponent(h.slice(8))));
+  if (h === "/") return h + [...S.devices.values()].map(shapeSig).join("|");
+  return h; // Consumo e Cenas não mudam a cada leitura
+}
+// número que mudou: um fade curto (o CSS desliga com prefers-reduced-motion)
+function tick(el) { el.classList.remove("tick"); void el.offsetWidth; el.classList.add("tick"); }
+function setLive(el, html, animate = true) {
+  if (!el || el.innerHTML === html) return false;
+  el.innerHTML = html;
+  if (animate) tick(el);
+  return true;
+}
+// troca só as células que mudaram; se a ordem das linhas mudou, refaz a tabela
+function morphRows(tbody, html) {
+  const tpl = document.createElement("tbody");
+  tpl.innerHTML = html;
+  const ids = (el) => [...el.children].map((tr) => tr.dataset.href).join("|");
+  if (ids(tpl) !== ids(tbody)) { tbody.innerHTML = html; return; }
+  [...tpl.children].forEach((tr, i) => {
+    const cur = tbody.children[i];
+    [...tr.children].forEach((td, j) => setLive(cur.children[j], td.innerHTML, !td.querySelector("input")));
+  });
+}
+// a barra de divisão desliza para o novo tamanho em vez de ser redesenhada
+function morphSplit(box, o) {
+  const bar = box.querySelector(".split"), html = splitHtml(o);
+  const tpl = document.createElement("div");
+  tpl.innerHTML = html;
+  const nb = tpl.querySelector(".split");
+  const names = (el) => [...el.children].map((i) => i.title.split(":")[0]).join("|");
+  if (!bar || !nb || names(bar) !== names(nb)) { box.innerHTML = html; return; }
+  [...nb.children].forEach((i, k) => { const b = bar.children[k]; b.style.flex = i.style.flex; b.style.background = i.style.background; b.title = i.title; });
+  setLive(box.querySelector(".split-legend"), tpl.querySelector(".split-legend").innerHTML, false);
+}
+function patchLive() {
+  const view = document.getElementById("view");
+  if (!view) return;
+  const set = (sel, html) => setLive(view.querySelector(sel), html);
+  const h = location.hash.replace(/^#/, "") || "/";
+  if (h === "/" && view.querySelector("#outletRows")) {
+    const o = overviewFigures(sorted());
+    setLive(view.querySelector("#ovFinding"), o.sentence, false);
+    set("#kNow", fig(F.w(o.total), "W"));
+    set("#kOn", `${o.onCount} de ${o.count} tomadas ligadas`);
+    set("#splitTotal", `${fig(F.w(o.total), "W")} no total`);
+    morphSplit(view.querySelector("#splitBody"), o);
+    morphRows(view.querySelector("#outletRows"), outletRows(sorted()));
+    wireOutlets(view);
+  } else if (h.startsWith("/tomada/")) {
+    const d = S.devices.get(decodeURIComponent(h.slice(8)));
+    if (!d || !d.metering) return;
+    const m = d.metering || {};
+    setLive(view.querySelector("#devSub"), deviceSub(d), false);
+    setLive(view.querySelector("#kPLabel"), `Potência ${sourceBadge(d, true)}`, false);
+    set("#kP", d.online ? fig(F.w(m.power_w), "W") : '<span class="dash">—</span>');
+    set("#kV", d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>');
+    set("#kA", d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>');
+  }
 }
 
 // ============================================================ LOGIN DO PAINEL
@@ -433,9 +500,10 @@ function paintNav() {
   if (!nav) return;
   nav.innerHTML = sorted().map((d) => {
     const p = powerOf(d);
-    const state = !d.online ? "offline" : isOn(d) ? "on" : "";
-    return `<a class="nav-item" href="#/tomada/${encodeURIComponent(d.id)}" title="${esc(d.name)}${d.online ? "" : " (offline)"}">
-      <span class="state ${state}" aria-hidden="true"></span><span class="label">${esc(d.name)}</span>
+    const state = !d.online ? "offline" : isOn(d) ? "on" : "off";
+    const stateTxt = { offline: "offline", on: "ligada", off: "desligada" }[state];
+    return `<a class="nav-item" href="#/tomada/${encodeURIComponent(d.id)}" title="${esc(d.name)} (${stateTxt})">
+      <span class="state ${state}" aria-hidden="true"></span><span class="label">${esc(d.name)}<span class="sr-only">, ${stateTxt}</span></span>
       <span class="val">${!d.online ? "offline" : p == null ? "" : `${F.w(p)} W`}</span></a>`;
   }).join("");
   markNav();
@@ -467,7 +535,8 @@ function route({ soft = false } = {}) {
   else viewOverview(view, soft);
   document.title = `${title} · Tuya Dash`;
   document.getElementById("mobileTitle").textContent = title;
-  if (!soft) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); } else window.scrollTo(0, scroll);
+  if (!soft) { window.scrollTo(0, 0); view.focus({ preventScroll: true }); tick(view); } else window.scrollTo(0, scroll);
+  S.renderedSig = viewSig();
 }
 S.navDepth = 0;
 window.addEventListener("hashchange", () => { S.navDepth++; route(); });
@@ -662,7 +731,7 @@ function sortDevices(devs) {
 function sourceBadge(d, withText = false) {
   if (!d.online || !d.metering) return "";
   const txt = d.local ? "rede local" : "nuvem";
-  const tip = d.local ? "Lida pela rede local: atualiza a cada 5 s" : "Lida pela nuvem Tuya: pode atrasar alguns minutos";
+  const tip = d.local ? "Lida pela rede local: atualiza a cada 2 s" : "Lida pela nuvem Tuya: pode atrasar alguns minutos";
   return `<span class="src${d.local ? "" : " cloud"}" title="${tip}">${d.local ? I.home : I.cloud}<span class="${withText ? "" : "sr-only"}">${txt}</span></span>`;
 }
 function outletRows(devs) {
@@ -672,7 +741,7 @@ function outletRows(devs) {
     const brl = kwh == null ? null : Math.round(kwh * S.tariff * 100) / 100;
     return `<tr data-href="#/tomada/${encodeURIComponent(d.id)}">
       <td>${sw ? toggleHtml(d, sw) : ""}</td>
-      <td class="name-cell"><a href="#/tomada/${encodeURIComponent(d.id)}"><b>${esc(d.name)}</b></a><span class="sub">${d.online ? (sw ? (sw.value ? "Ligada" : "Desligada") : esc(d.category_label)) : '<span class="pill">offline</span>'}${d.room ? " · " + esc(d.room) : ""}${parentOf(d) ? ` · dentro de ${esc(parentOf(d).name)}` : ""}</span></td>
+      <td class="name-cell"><a href="#/tomada/${encodeURIComponent(d.id)}"><b>${esc(d.name)}</b></a><span class="sub${d.online && sw?.value && !d.room && !parentOf(d) ? " just-on" : ""}">${d.online ? (sw ? (sw.value ? "Ligada" : "Desligada") : esc(d.category_label)) : '<span class="pill">offline</span>'}${d.room ? " · " + esc(d.room) : ""}${parentOf(d) ? ` · dentro de ${esc(parentOf(d).name)}` : ""}</span></td>
       <td class="n num">${d.online ? `${sourceBadge(d)}${cell(F.w(p), "W")}` : '<span class="dash">—</span>'}</td>
       <td class="n num hide-sm">${d.online ? cell(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</td>
       <td class="n num">${kwh == null ? '<span class="dash">—</span>' : kwh ? cell(F.kwh(kwh), "kWh") : '<span class="zero">0 kWh</span>'}</td>
@@ -685,42 +754,56 @@ function wireOutlets(view) {
 }
 
 // ============================================================== VISÃO GERAL
-async function viewOverview(view, soft) {
-  const devs = sorted();
+function overviewFigures(devs) {
   const metered = devs.filter((d) => d.metering);
   const total = metered.filter(isTop).reduce((s, d) => s + (powerOf(d) || 0), 0);
   // divisão sem contar em dobro: cada tomada entra com a parte só dela
   const parts = metered.map((d) => ({ d, w: ownPowerOf(d), name: childrenOf(d).length ? `${d.name} (resto)` : d.name }))
     .filter((x) => x.w > 0).sort((a, b) => b.w - a.w);
   const top = parts[0];
-  const onCount = devs.filter(isOn).length;
   const offline = devs.filter((d) => !d.online);
   const finding = top && total > 0
     ? `<b>${esc(top.name)}</b> puxa ${F.pct(top.w / total)} da potência agora: ${F.w(top.w)} de ${F.w(total)} W.`
     : "Nenhuma tomada está consumindo agora.";
   const offlineNote = offline.length ? ` ${offline.map((d) => esc(d.name)).join(", ")} ${offline.length > 1 ? "estão" : "está"} offline.` : "";
+  return { total, parts, onCount: devs.filter(isOn).length, count: devs.length, sentence: finding + offlineNote };
+}
+// cor fixa por tomada (segue a tomada, nunca a posição): ordem estável pelo id
+function slotOf(d) {
+  const ids = [...S.devices.values()].filter((x) => x.metering).map((x) => x.id).sort();
+  const i = ids.indexOf(d.id);
+  return i >= 0 && i < 8 ? `var(--s${i + 1})` : "var(--chart-muted)";
+}
+const splitHtml = ({ total, parts }) => {
+  if (!(total > 0)) return '<p class="empty-note">Todas as tomadas estão em 0 W.</p>';
+  // segmentos sempre na mesma ordem (a das cores): vizinhos fixos, validados para daltonismo
+  const order = [...parts].sort((a, b) => (a.d.id < b.d.id ? -1 : 1));
+  return `<div class="split" role="img" aria-label="Divisão da potência entre as tomadas">${order.map((x) => `<i style="flex:${x.w};background:${slotOf(x.d)}" title="${esc(x.name)}: ${F.w(x.w)} W"></i>`).join("")}</div>
+        <div class="split-legend">${order.map((x) => `<span class="lg"><i class="sw" style="background:${slotOf(x.d)}"></i><span class="lg-name">${esc(x.name)}</span> <span class="lg-val"><b class="lg-w">${F.w(x.w)} W</b><span class="lg-w"> · </span>${F.pct(x.w / total)}</span></span>`).join("")}</div>`;
+};
+async function viewOverview(view, soft) {
+  const devs = sorted();
+  const o = overviewFigures(devs), total = o.total, onCount = o.onCount;
 
   view.innerHTML = `
     <div class="title-row">
-      <div><h1>Visão geral</h1><p class="sub">${finding}${offlineNote}</p></div>
-      <div class="title-actions"><button class="btn" id="refreshBtn">${I.refresh}Recarregar tudo</button></div>
+      <div><h1>Visão geral</h1><p class="sub finding" id="ovFinding">${o.sentence}</p></div>
+      <div class="title-actions"><button class="btn" id="refreshBtn" aria-label="Recarregar tudo" title="Recarregar tudo">${I.refresh}<span class="btn-label">Recarregar tudo</span></button></div>
     </div>
     <section class="kpis" aria-label="Resumo de hoje">
-      <div class="kpi lead"><div class="kpi-label">Potência agora</div><div class="kpi-value num">${fig(F.w(total), "W")}</div><div class="delta">${onCount} de ${devs.length} tomadas ligadas</div></div>
+      <div class="kpi lead"><div class="kpi-label">Potência agora</div><div class="kpi-value num" id="kNow">${fig(F.w(total), "W")}</div><div class="delta" id="kOn">${onCount} de ${devs.length} tomadas ligadas</div></div>
       <div class="kpi"><div class="kpi-label">Consumo hoje</div><div class="kpi-value num" id="kToday"><span class="dash">—</span></div><div class="delta">desde 00:00</div></div>
       <div class="kpi"><div class="kpi-label">Custo hoje</div><div class="kpi-value num money" id="kCost"><span class="dash">—</span></div><div class="delta">a ${F.brl(S.tariff)}/kWh</div></div>
-      <div class="kpi"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo dos últimos 7 dias</div></div>
+      <div class="kpi kpi-proj"><div class="kpi-label">Projeção para 30 dias</div><div class="kpi-value num money" id="kProj"><span class="dash">—</span></div><div class="delta" id="kProjNote">no ritmo dos últimos 7 dias</div></div>
 ${monthKpi()}
     </section>
     <section class="panel" style="margin-bottom:var(--gap)" aria-labelledby="hSplit">
-      <header><h2 id="hSplit">Para onde vai a potência agora</h2><span class="meta num">${fig(F.w(total), "W")} no total</span></header>
-      ${total > 0 ? `<div class="split" role="img" aria-label="Divisão da potência entre as tomadas">${parts.map((x, i) => `<i class="${i === 0 ? "lead" : ""}" style="flex:${x.w}" title="${esc(x.name)}: ${F.w(x.w)} W"></i>`).join("")}</div>
-        <div class="split-legend">${parts.map((x, i) => `<span><i class="sw ${i === 0 ? "lead" : ""}"></i>${esc(x.name)} <b>${F.w(x.w)} W</b> · ${F.pct(x.w / total)}</span>`).join("")}</div>`
-        : '<p class="empty-note">Todas as tomadas estão em 0 W.</p>'}
+      <header><h2 id="hSplit">Para onde vai a potência agora</h2><span class="meta num hide-sm" id="splitTotal">${fig(F.w(total), "W")} no total</span></header>
+      <div id="splitBody">${splitHtml(o)}</div>
     </section>
     <div class="grid top">
       <section class="panel flush span-8" aria-labelledby="hOutlets">
-        <header><h2 id="hOutlets">Tomadas</h2><span class="meta">${devs.length} na casa · toque na linha para detalhes</span></header>
+        <header><h2 id="hOutlets">Tomadas</h2><span class="meta">${devs.length} na casa<span class="hint"> · toque na linha para detalhes</span></span></header>
         <div class="table-wrap"><table class="outlets">
           <thead><tr><th><span class="sr-only">Ligar</span></th>${SORT_COLS.map((c) => sortHead(c)).join("")}</tr></thead>
           <tbody id="outletRows">${outletRows(devs)}</tbody></table></div>
@@ -786,6 +869,11 @@ ${monthKpi()}
 }
 
 // ================================================================ TOMADA
+function deviceSub(d) {
+  const sw = mainSwitch(d), p = powerOf(d), kids = d.metering ? childrenOf(d) : [];
+  const status = !d.online ? "offline" : sw ? (sw.value ? "ligada" : "desligada") : "online";
+  return `${esc(d.category_label)}${d.room ? " · " + esc(d.room) : ""} · ${status}. ${d.online && p != null ? `<span class="live-sub">Puxando <b>${F.w(p)} W</b> agora.</span>` : ""}${kids.length ? ` A medição inclui ${kids.map((c) => esc(c.name)).join(", ")}.` : ""}`;
+}
 async function viewDevice(view, d, soft) {
   if (!d) { view.innerHTML = '<div class="title-row"><div><h1>Tomada não encontrada</h1><p class="sub">Ela pode ter sido removida da conta. <a class="linkish" href="#/">Voltar à visão geral</a></p></div></div>'; return; }
   const sw = mainSwitch(d), m = d.metering || {}, p = powerOf(d);
@@ -802,16 +890,16 @@ async function viewDevice(view, d, soft) {
     <div class="title-row">
       <div class="with-back"><button class="btn back" id="backBtn" aria-label="Voltar">${I.back}</button>
       <div><h1>${esc(d.name)}</h1>
-        <p class="sub">${esc(d.category_label)}${d.room ? " · " + esc(d.room) : ""} · ${status}. ${d.online && p != null ? `Puxando <b>${F.w(p)} W</b> agora.` : ""}${kids.length ? ` A medição inclui ${kids.map((c) => esc(c.name)).join(", ")}.` : ""}</p></div>
+        <p class="sub" id="devSub">${deviceSub(d)}</p></div>
       </div>
       <div class="title-actions">${sw ? `<label class="power-switch" for="powerToggle"><span>${!d.online ? "Offline" : sw.value ? "Ligada" : "Desligada"}</span>
         <span class="toggle big"><input type="checkbox" id="powerToggle" data-toggle="${esc(d.id)}" ${sw.value ? "checked" : ""} ${d.online ? "" : "disabled"} aria-label="${sw.value ? "Desligar" : "Ligar"} ${esc(d.name)}"><span></span></span></label>` : ""}</div>
     </div>
     ${d.metering ? `
     <section class="kpis" aria-label="Leituras">
-      <div class="kpi lead"><div class="kpi-label">Potência ${sourceBadge(d, true)}</div><div class="kpi-value num">${d.online ? fig(F.w(m.power_w), "W") : '<span class="dash">—</span>'}</div></div>
-      <div class="kpi"><div class="kpi-label">Tensão</div><div class="kpi-value num">${d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</div></div>
-      <div class="kpi"><div class="kpi-label">Corrente</div><div class="kpi-value num">${d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>'}</div></div>
+      <div class="kpi lead"><div class="kpi-label" id="kPLabel">Potência ${sourceBadge(d, true)}</div><div class="kpi-value num" id="kP">${d.online ? fig(F.w(m.power_w), "W") : '<span class="dash">—</span>'}</div></div>
+      <div class="kpi"><div class="kpi-label">Tensão</div><div class="kpi-value num" id="kV">${d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</div></div>
+      <div class="kpi"><div class="kpi-label">Corrente</div><div class="kpi-value num" id="kA">${d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Consumo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="kE"><span class="dash">—</span></div><div class="delta" id="kECost">&nbsp;</div></div>
 ${monthKpi()}
     </section>` : ""}

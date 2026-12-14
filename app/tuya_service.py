@@ -39,6 +39,8 @@ SCHEMA = "haauthorize"
 QR_PREFIX = "tuyaSmart--qrLogin?token="
 
 STATUS_POLL_S = 5       # status leve (1 requisição para todas as tomadas)
+LOCAL_POLL_S = 2        # com tomadas na rede local: lê a cada 2 s (a nuvem segue a cada 5 s)
+SAMPLE_EVERY_S = 4.5    # grava no histórico no máximo a cada ~5 s por tomada (volume do banco)
 MAX_BACKOFF_S = 60      # em erro, o intervalo dobra até este limite
 FULL_REFRESH_S = 1800   # recarga completa (especificações, nomes, cômodos)
 
@@ -102,6 +104,8 @@ class TuyaService:
         self._stop = threading.Event()
         self._kick = threading.Event()  # pede uma leitura imediata (ex.: logo após um comando)
         self.last_error: str | None = None
+        self._last_cloud = 0.0
+        self._last_rec: dict[str, float] = {}
 
     # ------------------------------------------------------------ persistência
     def _load(self) -> dict | None:
@@ -220,7 +224,7 @@ class TuyaService:
                 pass
 
     def poll_forever(self):
-        """Lê o status de todas as tomadas a cada STATUS_POLL_S segundos.
+        """Lê o status das tomadas a cada LOCAL_POLL_S (se alguma está na rede local) ou STATUS_POLL_S.
 
         As tomadas alcançáveis pela rede local são lidas direto (ver tuya_local.py); as demais
         vêm da nuvem. Medido em 14/12/2026: pela nuvem a potência só muda a cada 1,5–6 min,
@@ -251,7 +255,8 @@ class TuyaService:
                     self.refresh_status()
                 self.last_error = None
                 # mantém o ritmo: desconta o tempo que a requisição levou
-                delay = max(0.5, STATUS_POLL_S - (time.time() - started))
+                every = LOCAL_POLL_S if self.local.hosts else STATUS_POLL_S
+                delay = max(0.5, every - (time.time() - started))
             except Exception as e:  # noqa: BLE001
                 self.last_error = str(e)
                 delay = min(max(delay, STATUS_POLL_S) * 2, MAX_BACKOFF_S)
@@ -268,16 +273,19 @@ class TuyaService:
         self.local.discover_soon(devices)
         local = self.local.read(devices)
         cloud: dict[str, dict] = {}
-        try:
-            resp = self.manager.customer_api.get(
-                "/v1.0/m/life/ha/devices/detail", {"devIds": ",".join(d.id for d in devices)})
-            if not resp.get("success"):
-                raise RuntimeError(resp.get("msg") or "falha ao consultar status")
-            cloud = {item.get("id"): item for item in resp.get("result", [])}
-        except Exception as e:  # noqa: BLE001
-            if not local:
-                raise
-            log.warning("nuvem falhou; seguem só as leituras pela rede local: %s", e)
+        # a nuvem continua a cada ~5 s (online e estado das demais); a rede local, a cada ciclo
+        if time.time() - self._last_cloud >= STATUS_POLL_S - 0.5:
+            self._last_cloud = time.time()
+            try:
+                resp = self.manager.customer_api.get(
+                    "/v1.0/m/life/ha/devices/detail", {"devIds": ",".join(d.id for d in devices)})
+                if not resp.get("success"):
+                    raise RuntimeError(resp.get("msg") or "falha ao consultar status")
+                cloud = {item.get("id"): item for item in resp.get("result", [])}
+            except Exception as e:  # noqa: BLE001
+                if not local:
+                    raise
+                log.warning("nuvem falhou; seguem só as leituras pela rede local: %s", e)
         for dev in devices:
             item, lan = cloud.get(dev.id), local.get(dev.id)
             if item is None and lan is None:
@@ -294,11 +302,15 @@ class TuyaService:
             dev.online = online
             dev.local = lan is not None
             dev.status.update(new)
-            # a cada leitura grava a potência (mesmo sem mudança), como batimento para a integração
-            if not dev.online and self.metering(dev):
-                self.energy.add_sample(dev.id, 0.0, None, None)
-            else:
-                self._record_sample(dev)
+            # grava a potência (mesmo sem mudança), como batimento para a integração; com a
+            # leitura local a cada 2 s, no máximo uma amostra a cada ~5 s por tomada
+            now = time.time()
+            if now - self._last_rec.get(dev.id, 0.0) >= SAMPLE_EVERY_S:
+                self._last_rec[dev.id] = now
+                if not dev.online and self.metering(dev):
+                    self.energy.add_sample(dev.id, 0.0, None, None)
+                else:
+                    self._record_sample(dev)
             if changed or online_changed or local_changed:
                 # add_ele vindo do polling não é somado (seria contado duas vezes com o MQTT)
                 self._broadcast({"type": "device", "device": self.serialize(dev)})
