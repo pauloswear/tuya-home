@@ -290,6 +290,7 @@ class TuyaService:
                 online = True
             changed = [c for c, v in new.items() if dev.status.get(c) != v]
             online_changed = online != bool(dev.online)
+            local_changed = (lan is not None) != bool(getattr(dev, "local", False))
             dev.online = online
             dev.local = lan is not None
             dev.status.update(new)
@@ -298,7 +299,7 @@ class TuyaService:
                 self.energy.add_sample(dev.id, 0.0, None, None)
             else:
                 self._record_sample(dev)
-            if changed or online_changed:
+            if changed or online_changed or local_changed:
                 # add_ele vindo do polling não é somado (seria contado duas vezes com o MQTT)
                 self._broadcast({"type": "device", "device": self.serialize(dev)})
 

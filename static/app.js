@@ -128,6 +128,7 @@ const I = {
   unlink: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 15 6.5 17.5a3.5 3.5 0 0 1-5-5L4 10M15 9l2.5-2.5a3.5 3.5 0 0 1 5 5L20 14M8 8 3 3M21 21l-5-5"/></svg>',
   chevron: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
   back: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 19h10.5a4.5 4.5 0 0 0 .6-8.96A6.5 6.5 0 0 0 5.6 10.5 4.3 4.3 0 0 0 7 19z"/></svg>',
   out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>',
 };
 
@@ -657,6 +658,13 @@ function sortDevices(devs) {
     return c * sign || a.name.localeCompare(b.name, "pt-BR");
   });
 }
+// de onde veio a potência: rede local (fresca, a cada 5 s) ou nuvem Tuya (pode atrasar minutos)
+function sourceBadge(d, withText = false) {
+  if (!d.online || !d.metering) return "";
+  const txt = d.local ? "rede local" : "nuvem";
+  const tip = d.local ? "Lida pela rede local: atualiza a cada 5 s" : "Lida pela nuvem Tuya: pode atrasar alguns minutos";
+  return `<span class="src${d.local ? "" : " cloud"}" title="${tip}">${d.local ? I.home : I.cloud}<span class="${withText ? "" : "sr-only"}">${txt}</span></span>`;
+}
 function outletRows(devs) {
   return sortDevices(devs).map((d) => {
     const sw = mainSwitch(d), p = powerOf(d), m = d.metering || {};
@@ -665,7 +673,7 @@ function outletRows(devs) {
     return `<tr data-href="#/tomada/${encodeURIComponent(d.id)}">
       <td>${sw ? toggleHtml(d, sw) : ""}</td>
       <td class="name-cell"><a href="#/tomada/${encodeURIComponent(d.id)}"><b>${esc(d.name)}</b></a><span class="sub">${d.online ? (sw ? (sw.value ? "Ligada" : "Desligada") : esc(d.category_label)) : '<span class="pill">offline</span>'}${d.room ? " · " + esc(d.room) : ""}${parentOf(d) ? ` · dentro de ${esc(parentOf(d).name)}` : ""}</span></td>
-      <td class="n num">${d.online ? cell(F.w(p), "W") : '<span class="dash">—</span>'}</td>
+      <td class="n num">${d.online ? `${sourceBadge(d)}${cell(F.w(p), "W")}` : '<span class="dash">—</span>'}</td>
       <td class="n num hide-sm">${d.online ? cell(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</td>
       <td class="n num">${kwh == null ? '<span class="dash">—</span>' : kwh ? cell(F.kwh(kwh), "kWh") : '<span class="zero">0 kWh</span>'}</td>
       <td class="n num hide-sm">${brl == null ? '<span class="dash">—</span>' : brl ? F.brl(brl) : `<span class="zero">${F.brl(0)}</span>`}</td></tr>`;
@@ -801,7 +809,7 @@ async function viewDevice(view, d, soft) {
     </div>
     ${d.metering ? `
     <section class="kpis" aria-label="Leituras">
-      <div class="kpi lead"><div class="kpi-label">Potência</div><div class="kpi-value num">${d.online ? fig(F.w(m.power_w), "W") : '<span class="dash">—</span>'}</div></div>
+      <div class="kpi lead"><div class="kpi-label">Potência ${sourceBadge(d, true)}</div><div class="kpi-value num">${d.online ? fig(F.w(m.power_w), "W") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Tensão</div><div class="kpi-value num">${d.online ? fig(F.v(m.voltage_v), "V") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Corrente</div><div class="kpi-value num">${d.online ? fig(F.a(m.current_a), "A") : '<span class="dash">—</span>'}</div></div>
       <div class="kpi"><div class="kpi-label">Consumo · ${RANGE_LABEL[S.range].toLowerCase()}</div><div class="kpi-value num" id="kE"><span class="dash">—</span></div><div class="delta" id="kECost">&nbsp;</div></div>
