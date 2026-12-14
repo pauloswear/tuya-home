@@ -49,7 +49,7 @@ Credenciais da Tuya Cloud: projeto gratuito em platform.tuya.com (Data Center
 - **UI em português (pt-BR).** Textos, rótulos e mensagens de erro para o usuário.
 - **Design:** telas de app no estilo "achromatic ledger" — interface em tinta, a única
   cor (`--data`, azul) vai no dado (potência/consumo). Exceção: a divisão da potência usa uma cor fixa por tomada
-  (`--s1`…`--s8`, ordem validada para daltonismo; a barra segue essa ordem, não a de potência). Sem gradientes, sombras em
+  (`--s1`…`--s8`, ordem validada para daltonismo; a cor segue a tomada; a barra vai do maior para o menor consumidor). Sem gradientes, sombras em
   repouso, ícones em quadrados coloridos ou KPIs com sparkline. Números com
   `tabular-nums`, zeros como zero, valores ausentes como travessão.
 - **Acessibilidade:** `<button>`/`<a>` semânticos, `aria-label` em ícones, foco

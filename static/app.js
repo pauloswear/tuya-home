@@ -776,8 +776,13 @@ function slotOf(d) {
 }
 const splitHtml = ({ total, parts }) => {
   if (!(total > 0)) return '<p class="empty-note">Todas as tomadas estão em 0 W.</p>';
-  // segmentos sempre na mesma ordem (a das cores): vizinhos fixos, validados para daltonismo
-  const order = [...parts].sort((a, b) => (a.d.id < b.d.id ? -1 : 1));
+  // do maior para o menor consumidor; a cor segue a tomada. Valores quase iguais mantêm a
+  // ordem anterior, para a barra não trocar de lugar a cada leitura por 1 ou 2 W.
+  const prev = S.splitOrder || [];
+  const rank = (d) => { const i = prev.indexOf(d.id); return i < 0 ? 1e9 : i; };
+  const near = (a, b) => Math.abs(a - b) < Math.max(2, 0.05 * Math.max(a, b));
+  const order = [...parts].sort((a, b) => near(a.w, b.w) ? (rank(a.d) - rank(b.d) || (a.d.id < b.d.id ? -1 : 1)) : b.w - a.w);
+  S.splitOrder = order.map((x) => x.d.id);
   return `<div class="split" role="img" aria-label="Divisão da potência entre as tomadas">${order.map((x) => `<i style="flex:${x.w};background:${slotOf(x.d)}" title="${esc(x.name)}: ${F.w(x.w)} W"></i>`).join("")}</div>
         <div class="split-legend">${order.map((x) => `<span class="lg"><i class="sw" style="background:${slotOf(x.d)}"></i><span class="lg-name">${esc(x.name)}</span> <span class="lg-val"><b class="lg-w">${F.w(x.w)} W</b><span class="lg-w"> · </span>${F.pct(x.w / total)}</span></span>`).join("")}</div>`;
 };
