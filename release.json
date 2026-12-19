@@ -35,5 +35,17 @@
         "when": "code"
       }
     ]
+  },
+  "monitor": {
+    "logs": [
+      {
+        "name": "Tuya Dash",
+        "container": "tuya-dash"
+      },
+      {
+        "name": "Tuya Dash DB",
+        "container": "tuya-dash-db"
+      }
+    ]
   }
 }
